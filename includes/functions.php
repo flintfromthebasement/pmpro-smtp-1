@@ -51,7 +51,7 @@ function pmpro_smtp_get_connectors() {
  * @return PMPRO_SMTP_Connector_Base|null
  */
 function pmpro_smtp_get_active_connector() {
-	$active     = get_option( 'pmpro_smtp_active_connector', '' );
+	$active     = pmpro_smtp_get_active_connector_key();
 	$connectors = pmpro_smtp_get_connectors();
 	return ( ! empty( $active ) && isset( $connectors[ $active ] ) ) ? $connectors[ $active ] : null;
 }
@@ -114,10 +114,14 @@ function pmpro_smtp_pre_wp_mail( $return, $atts ) {
 	// must stay untouched.
 	$send_atts = $atts;
 	if ( has_filter( 'wp_mail_content_type', 'pmpro_wp_mail_content_type' ) ) {
-		$send_atts['message'] = pmpro_smtp_format_html_message(
+		$formatted            = pmpro_smtp_format_html_email(
 			isset( $send_atts['message'] ) ? $send_atts['message'] : '',
 			isset( $send_atts['subject'] ) ? $send_atts['subject'] : ''
 		);
+		$send_atts['message'] = $formatted['html'];
+		if ( '' !== trim( (string) $formatted['text'] ) && empty( $send_atts['alt_body'] ) ) {
+			$send_atts['alt_body'] = $formatted['text'];
+		}
 	}
 
 	// Send via primary connector.
@@ -125,7 +129,7 @@ function pmpro_smtp_pre_wp_mail( $return, $atts ) {
 
 	// Try backup connector on failure.
 	if ( is_wp_error( $result ) ) {
-		$backup_slug = get_option( 'pmpro_smtp_backup_connector', '' );
+		$backup_slug = pmpro_smtp_get_backup_connector_key();
 		$connectors  = pmpro_smtp_get_connectors();
 		if ( ! empty( $backup_slug ) && isset( $connectors[ $backup_slug ] ) && 'generic' !== $backup_slug && $backup_slug !== $connector->get_name() ) {
 			$result = $connectors[ $backup_slug ]->send( $send_atts );
@@ -135,7 +139,11 @@ function pmpro_smtp_pre_wp_mail( $return, $atts ) {
 	// Fire wp_mail_succeeded / wp_mail_failed so PMPro's email log picks them up.
 	if ( is_wp_error( $result ) ) {
 		pmpro_smtp_stash_from_data();
-		$error = new WP_Error( $result->get_error_code(), $result->get_error_message(), $atts );
+		$error_message = $result->get_error_message();
+		if ( function_exists( 'pmpro_smtp_redact_secrets' ) && function_exists( 'pmpro_smtp_collect_secrets' ) ) {
+			$error_message = pmpro_smtp_redact_secrets( $error_message, pmpro_smtp_collect_secrets() );
+		}
+		$error = new WP_Error( $result->get_error_code(), $error_message, $atts );
 		do_action( 'wp_mail_failed', $error );
 		return false;
 	}
@@ -175,8 +183,23 @@ add_filter( 'pre_wp_mail', 'pmpro_smtp_pre_wp_mail', 10, 2 );
  * @return string Formatted HTML message body.
  */
 function pmpro_smtp_format_html_message( $message, $subject ) {
+	$formatted = pmpro_smtp_format_html_email( $message, $subject );
+	return $formatted['html'];
+}
+
+/**
+ * Apply PMPro core's PHPMailer-level email formatting and return both HTML and AltBody text.
+ *
+ * @param string $message Raw message body passed to wp_mail().
+ * @param string $subject Email subject; used for !!subject!! replacement.
+ * @return array { html: string, text: string }
+ */
+function pmpro_smtp_format_html_email( $message, $subject ) {
 	if ( ! function_exists( 'pmpro_send_html' ) ) {
-		return $message;
+		return array(
+			'html' => $message,
+			'text' => '',
+		);
 	}
 
 	if ( ! class_exists( 'PHPMailer\PHPMailer\PHPMailer' ) ) {
@@ -194,10 +217,16 @@ function pmpro_smtp_format_html_message( $message, $subject ) {
 	} catch ( Throwable $e ) {
 		// A pmpro_after_phpmailer_init callback threw. Send the message
 		// unformatted rather than not at all.
-		return $message;
+		return array(
+			'html' => $message,
+			'text' => '',
+		);
 	}
 
-	return $mailer->Body;
+	return array(
+		'html' => (string) $mailer->Body,
+		'text' => (string) $mailer->AltBody,
+	);
 }
 
 /**
@@ -229,7 +258,12 @@ add_action( 'phpmailer_init', 'pmpro_smtp_phpmailer_init' );
  * @return bool
  */
 function pmpro_smtp_is_test_mode() {
-	return (bool) get_option( 'pmpro_smtp_test_mode', false );
+	$constant = pmpro_smtp_get_option_constant( 'test_mode' );
+	if ( null !== $constant ) {
+		return pmpro_smtp_to_bool( constant( $constant ) );
+	}
+
+	return pmpro_smtp_to_bool( get_option( 'pmpro_smtp_test_mode', false ) );
 }
 
 /**
