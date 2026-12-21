@@ -111,18 +111,21 @@ abstract class PMPRO_SMTP_Connector_Base {
 	}
 
 	/**
-	 * Get the plain-text alternative body for an HTML email, if provided.
+	 * Get the normalized plain-text alternative body for an HTML email, if provided.
 	 *
 	 * @param array $atts Email attributes.
-	 * @return string Plain-text alternative body, or empty string if unavailable.
+	 * @return string Clean plain-text alternative body, or empty string if unavailable.
 	 */
 	protected function get_alt_body( array $atts ) {
-		foreach ( array( 'alt_body', 'AltBody', 'text' ) as $key ) {
-			if ( isset( $atts[ $key ] ) && is_string( $atts[ $key ] ) && '' !== trim( $atts[ $key ] ) ) {
-				return $atts[ $key ];
-			}
+		if ( ! isset( $atts['alt_body'] ) || ! is_string( $atts['alt_body'] ) ) {
+			return '';
 		}
-		return '';
+
+		if ( function_exists( 'pmpro_smtp_html_to_plain_text' ) ) {
+			return pmpro_smtp_html_to_plain_text( $atts['alt_body'] );
+		}
+
+		return trim( $atts['alt_body'] );
 	}
 
 	/**

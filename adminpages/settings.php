@@ -192,6 +192,9 @@ function pmpro_smtp_render_connection_tab() {
 										<td>
 											<?php if ( 'select' === $field['type'] ) : ?>
 												<select name="<?php echo esc_attr( $field_key ); ?>" id="<?php echo esc_attr( $field_key ); ?>" <?php disabled( $is_const ); ?>>
+													<?php if ( $is_const && '' !== $saved_val && ! array_key_exists( $saved_val, $field['options'] ) ) : ?>
+														<option value="<?php echo esc_attr( $saved_val ); ?>" selected="selected"><?php echo esc_html( $saved_val ); ?></option>
+													<?php endif; ?>
 													<?php foreach ( $field['options'] as $opt_val => $opt_label ) : ?>
 														<option value="<?php echo esc_attr( $opt_val ); ?>" <?php selected( $saved_val, $opt_val ); ?>><?php echo esc_html( $opt_label ); ?></option>
 													<?php endforeach; ?>

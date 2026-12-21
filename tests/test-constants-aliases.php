@@ -11,6 +11,7 @@ define( 'PMPRO_SMTP_ACTIVE_CONNECTOR', 'resend' );
 define( 'PMPRO_SMTP_BACKUP_CONNECTOR', 'postmark' );
 define( 'PMPRO_SMTP_TEST_MODE', false );
 define( 'PMPRO_SMTP_RESEND_API_KEY', 're_const_resend_secret_7890' );
+define( 'PMPRO_SMTP_ENCRYPTION', 'none' );
 
 require_once __DIR__ . '/bootstrap.php';
 
@@ -32,6 +33,7 @@ pmpro_smtp_render_connection_tab();
 $html = ob_get_clean();
 $t::assert_not_contains( 're_const_resend_secret_7890', $html, 'CRITICAL: Constant Resend API key NEVER echoed into HTML' );
 $t::assert_contains( 'PMPRO_SMTP_RESEND_API_KEY', $html, 'Settings UI shows PMPRO_SMTP_RESEND_API_KEY badge' );
+$t::assert_contains( '<option value="none" selected="selected">none</option>', $html, 'Unmatched constant select value renders a selected option instead of silently falling back' );
 
 if ( $t::$failed > 0 ) {
 	exit( 1 );

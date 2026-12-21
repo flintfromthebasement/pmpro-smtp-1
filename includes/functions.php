@@ -225,8 +225,58 @@ function pmpro_smtp_format_html_email( $message, $subject ) {
 
 	return array(
 		'html' => (string) $mailer->Body,
-		'text' => (string) $mailer->AltBody,
+		'text' => pmpro_smtp_html_to_plain_text( (string) $mailer->AltBody ),
 	);
+}
+
+/**
+ * Convert an HTML (or mixed) email body into clean plain text for API text fallbacks.
+ *
+ * PMPro core assigns PHPMailer->AltBody directly from the raw template body,
+ * which may already contain HTML markup. Already-plain strings are returned
+ * unchanged; HTML bodies have style/script/head blocks removed, block breaks
+ * mapped to newlines, tags stripped, and entities decoded.
+ *
+ * @param string $body Raw body or AltBody string.
+ * @return string Clean plain text, or empty string if nothing readable remains.
+ */
+function pmpro_smtp_html_to_plain_text( $body ) {
+	if ( ! is_string( $body ) || '' === trim( $body ) ) {
+		return '';
+	}
+
+	// Preserve plain-text bodies untouched when no HTML tags are present.
+	if ( ! preg_match( '/<\/?[a-z][a-z0-9]*(?:\s[^>]*)?\/?>/i', $body ) ) {
+		return trim( $body );
+	}
+
+	// Remove non-visible style, script, and head blocks before stripping tags.
+	$text = preg_replace( '#<(style|script|head)\b[^>]*>.*?</\1>#is', '', $body );
+	if ( ! is_string( $text ) ) {
+		$text = $body;
+	}
+
+	// Convert common HTML line/block boundaries into newlines and cell spacing.
+	$text = preg_replace( '#<br\s*/?>#i', "\n", $text );
+	$text = preg_replace( '#<hr\s*/?>#i', "\n", $text );
+	$text = preg_replace( '#</(?:p|div|tr|li|h[1-6]|blockquote|section|article|header|footer)>#i', "\n", $text );
+	$text = preg_replace( '#</(?:td|th)>#i', ' ', $text );
+
+	$text = function_exists( 'wp_strip_all_tags' ) ? wp_strip_all_tags( $text, false ) : strip_tags( $text );
+	$text = html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+	$text = str_replace( array( "\r\n", "\r" ), "\n", $text );
+
+	// Collapse horizontal whitespace per line and limit consecutive blank lines.
+	$lines = array_map(
+		static function ( $line ) {
+			return trim( preg_replace( '/[ \t]+/', ' ', $line ) );
+		},
+		explode( "\n", $text )
+	);
+	$text = implode( "\n", $lines );
+	$text = preg_replace( "/\n{3,}/", "\n\n", $text );
+
+	return trim( $text );
 }
 
 /**

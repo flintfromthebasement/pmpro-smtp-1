@@ -28,7 +28,7 @@ function pmpro_smtp_detect_conflicts() {
 			$file = pmpro_smtp_normalize_path( (string) $ref->getFileName() );
 			if ( '' !== $file && ! pmpro_smtp_is_core_pluggable_file( $file ) ) {
 				$identified = pmpro_smtp_identify_conflict_source( $file, 'wp_mail' );
-				pmpro_smtp_add_conflict( $conflicts, $identified['name'], $identified['source'], 'wp_mail', 'wp_mail_override' );
+				pmpro_smtp_add_conflict( $conflicts, $identified['name'], $identified['source'], 'wp_mail', 'wp_mail_override', $identified['known'] );
 			}
 		} catch ( ReflectionException $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch
 			// Ignore if wp_mail cannot be reflected.
@@ -69,7 +69,7 @@ function pmpro_smtp_detect_conflicts() {
 				}
 
 				$identified = pmpro_smtp_identify_conflict_source( $info['file'], $info['name'] );
-				pmpro_smtp_add_conflict( $conflicts, $identified['name'], $identified['source'], $hook_name, $hook_name );
+				pmpro_smtp_add_conflict( $conflicts, $identified['name'], $identified['source'], $hook_name, $hook_name, $identified['known'] );
 			}
 		}
 	}
@@ -85,9 +85,10 @@ function pmpro_smtp_detect_conflicts() {
  * @param string $source    Relative file path or callback name.
  * @param string $hook      Hook or override name ('wp_mail', 'phpmailer_init', 'pre_wp_mail').
  * @param string $type      Conflict type identifier.
+ * @param bool   $known     Whether this matched a known SMTP/mail plugin.
  * @return void
  */
-function pmpro_smtp_add_conflict( array &$conflicts, $name, $source, $hook, $type ) {
+function pmpro_smtp_add_conflict( array &$conflicts, $name, $source, $hook, $type, $known = false ) {
 	$key = strtolower( $name );
 
 	if ( isset( $conflicts[ $key ] ) ) {
@@ -98,6 +99,9 @@ function pmpro_smtp_add_conflict( array &$conflicts, $name, $source, $hook, $typ
 		if ( 'wp_mail_override' === $type ) {
 			$conflicts[ $key ]['type'] = $type;
 		}
+		if ( $known ) {
+			$conflicts[ $key ]['known'] = true;
+		}
 		return;
 	}
 
@@ -106,6 +110,7 @@ function pmpro_smtp_add_conflict( array &$conflicts, $name, $source, $hook, $typ
 		'source' => $source,
 		'hooks'  => array( $hook ),
 		'type'   => $type,
+		'known'  => (bool) $known,
 	);
 }
 
@@ -189,6 +194,8 @@ function pmpro_smtp_inspect_hook_callback( $callback ) {
  * @return bool
  */
 function pmpro_smtp_is_ignored_mail_callback( $callback_name, $normalized_file ) {
+	$normalized_file = pmpro_smtp_normalize_path( $normalized_file );
+
 	// Ignore PMPro SMTP's own callbacks and files.
 	if ( 0 === strpos( $callback_name, 'pmpro_smtp_' ) || 0 === strpos( $callback_name, 'PMPRO_SMTP_' ) ) {
 		return true;
@@ -199,6 +206,11 @@ function pmpro_smtp_is_ignored_mail_callback( $callback_name, $normalized_file )
 		if ( 0 === strpos( $normalized_file, $our_dir ) ) {
 			return true;
 		}
+	}
+
+	// Ignore PMPro Hosting MU-plugin mail infrastructure.
+	if ( 0 === stripos( $callback_name, 'PMPro_Hosting_' ) ) {
+		return true;
 	}
 
 	// Ignore PMPro core's known email formatting and logging callbacks.
@@ -224,7 +236,7 @@ function pmpro_smtp_is_ignored_mail_callback( $callback_name, $normalized_file )
 			return true;
 		}
 
-		if ( preg_match( '#/paid-memberships-pro/#', $normalized_file ) ) {
+		if ( preg_match( '#/paid-memberships-pro/#', $normalized_file ) || false !== stripos( $normalized_file, '/pmpro-hosting/' ) ) {
 			return true;
 		}
 	}
@@ -314,6 +326,7 @@ function pmpro_smtp_identify_conflict_source( $normalized_file, $callback_name =
 				return array(
 					'name'   => $label,
 					'source' => '' !== $source ? $source : $callback_name,
+					'known'  => true,
 				);
 			}
 		}
@@ -324,6 +337,7 @@ function pmpro_smtp_identify_conflict_source( $normalized_file, $callback_name =
 					return array(
 						'name'   => $label,
 						'source' => '' !== $source ? $source : $callback_name,
+						'known'  => true,
 					);
 				}
 			}
@@ -334,6 +348,7 @@ function pmpro_smtp_identify_conflict_source( $normalized_file, $callback_name =
 		return array(
 			'name'   => $source,
 			'source' => $source,
+			'known'  => false,
 		);
 	}
 
@@ -341,6 +356,7 @@ function pmpro_smtp_identify_conflict_source( $normalized_file, $callback_name =
 	return array(
 		'name'   => $fallback,
 		'source' => $fallback,
+		'known'  => false,
 	);
 }
 
@@ -402,26 +418,49 @@ function pmpro_smtp_render_conflict_notice() {
 		return;
 	}
 
-	$items = array();
+	$confirmed_items = array();
+	$generic_items   = array();
+
 	foreach ( $conflicts as $conflict ) {
 		$label = $conflict['name'];
 		if ( ! empty( $conflict['source'] ) && $conflict['source'] !== $label ) {
 			$label .= ' (' . $conflict['source'] . ')';
 		}
-		$items[] = $label;
+
+		if ( ! empty( $conflict['known'] ) || 'wp_mail_override' === $conflict['type'] ) {
+			$confirmed_items[] = $label;
+		} else {
+			$generic_items[] = $label;
+		}
 	}
 	?>
 	<div class="notice notice-warning">
-		<p>
-			<strong><?php esc_html_e( 'Potential Email Conflict Detected', 'pmpro-smtp' ); ?></strong> &mdash;
-			<?php
-			printf(
-				/* translators: %s: comma-separated list of conflicting plugins or overrides */
-				esc_html__( 'Another plugin or custom override is also hooking WordPress email delivery (%s). Running multiple SMTP or mail plugins at the same time can cause duplicate sends, ignored settings, or delivery failures. Deactivate the other mail plugin or remove the override if it is not needed.', 'pmpro-smtp' ),
-				esc_html( implode( ', ', $items ) )
-			);
-			?>
-		</p>
+		<?php if ( ! empty( $confirmed_items ) ) : ?>
+			<p>
+				<strong><?php esc_html_e( 'Potential Email Conflict Detected', 'pmpro-smtp' ); ?></strong> &mdash;
+				<?php
+				printf(
+					/* translators: %s: comma-separated list of conflicting SMTP plugins or wp_mail overrides */
+					esc_html__( 'Another SMTP plugin or wp_mail() override is active (%s). Running multiple SMTP plugins at the same time can cause duplicate sends, ignored settings, or delivery failures. Deactivate the other mail plugin or remove the override if it is not needed.', 'pmpro-smtp' ),
+					esc_html( implode( ', ', $confirmed_items ) )
+				);
+				?>
+			</p>
+		<?php endif; ?>
+		<?php if ( ! empty( $generic_items ) ) : ?>
+			<p>
+				<?php if ( empty( $confirmed_items ) ) : ?>
+					<strong><?php esc_html_e( 'Other Email Hook Detected', 'pmpro-smtp' ); ?></strong> &mdash;
+				<?php endif; ?>
+				<?php
+				printf(
+					/* translators: %s: comma-separated list of plugins or custom callbacks hooking WordPress email delivery */
+					esc_html__( 'Another plugin or custom code is hooking into WordPress email delivery (%s). This may be an email logger, formatter, or queue plugin, or it may override your PMPro SMTP settings. If emails do not deliver as expected, check whether it also manages SMTP sending.', 'pmpro-smtp' ),
+					esc_html( implode( ', ', $generic_items ) )
+				);
+				?>
+			</p>
+		<?php endif; ?>
 	</div>
 	<?php
 }

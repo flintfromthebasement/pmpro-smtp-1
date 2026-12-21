@@ -260,11 +260,87 @@ $t::assert_same( 'Hello Plain', $ms_payload['text'], 'MailerSend sets text fallb
 $t::assert_false( isset( $ms_payload['list_unsubscribe'] ), 'MailerSend omits list_unsubscribe (422 on lower plans)' );
 $t::assert_false( isset( $ms_payload['headers'] ), 'MailerSend omits custom headers (422 on lower plans)' );
 
-// 3e. pmpro_smtp_pre_wp_mail() preserves AltBody from pmpro_send_html() to Brevo without mutating $atts.
+// 3d-2. HTML-to-plain-text AltBody normalization (plain preserved, HTML stripped cleanly, empty omitted, dead keys ignored).
+$t::assert_same(
+	"Hello member,\n\nVisit <https://example.com> now.",
+	pmpro_smtp_html_to_plain_text( "Hello member,\n\nVisit <https://example.com> now." ),
+	'Clean plain text with angle-bracket URL is preserved unchanged'
+);
+
+$html_alt = '<style>body{color:red;}</style><script>alert(1)</script><p>Hello <strong>Jane &amp; Co</strong>,</p><p>Line 1<br>Line 2</p><ul><li>Item A</li><li>Item B</li></ul>';
+$clean_alt = pmpro_smtp_html_to_plain_text( $html_alt );
+$t::assert_not_contains( '<p>', $clean_alt, 'Strips paragraph tags from HTML AltBody' );
+$t::assert_not_contains( 'color:red', $clean_alt, 'Strips <style> block contents from HTML AltBody' );
+$t::assert_not_contains( 'alert(1)', $clean_alt, 'Strips <script> block contents from HTML AltBody' );
+$t::assert_contains( 'Hello Jane & Co,', $clean_alt, 'Decodes HTML entities in AltBody' );
+$t::assert_contains( "Line 1\nLine 2", $clean_alt, 'Converts <br> to newline in AltBody' );
+$t::assert_contains( "Item A\nItem B", $clean_alt, 'Converts </li> to newline in AltBody' );
+
+$t::assert_same( '', pmpro_smtp_html_to_plain_text( '<style>p{margin:0}</style>  <div><br/></div> ' ), 'Style/whitespace-only HTML normalizes to empty string' );
+
+// Brevo + MailerSend normalize HTML-in-alt_body and omit empty result.
+$GLOBALS['pmpro_smtp_test_http_requests'] = array();
+$brevo->send( array(
+	'to'       => 'member@example.com',
+	'subject'  => 'HTML AltBody',
+	'message'  => '<p>Full HTML</p>',
+	'alt_body' => $html_alt,
+	'headers'  => array( 'Content-Type: text/html; charset=UTF-8' ),
+) );
+$brevo_html_alt = json_decode( $GLOBALS['pmpro_smtp_test_http_requests'][0]['args']['body'], true );
+$t::assert_same( $clean_alt, $brevo_html_alt['textContent'], 'Brevo normalizes HTML-in-alt_body to clean plain text' );
+
+$GLOBALS['pmpro_smtp_test_http_requests'] = array();
+$mailersend->send( array(
+	'to'       => 'member@example.com',
+	'subject'  => 'HTML AltBody',
+	'message'  => '<p>Full HTML</p>',
+	'alt_body' => $html_alt,
+	'headers'  => array( 'Content-Type: text/html; charset=UTF-8' ),
+) );
+$ms_html_alt = json_decode( $GLOBALS['pmpro_smtp_test_http_requests'][0]['args']['body'], true );
+$t::assert_same( $clean_alt, $ms_html_alt['text'], 'MailerSend normalizes HTML-in-alt_body to clean plain text' );
+
+$GLOBALS['pmpro_smtp_test_http_requests'] = array();
+$brevo->send( array(
+	'to'       => 'member@example.com',
+	'subject'  => 'Empty AltBody',
+	'message'  => '<p>Full HTML</p>',
+	'alt_body' => '<style>body{}</style>   <br> ',
+	'headers'  => array( 'Content-Type: text/html; charset=UTF-8' ),
+) );
+$brevo_empty_alt = json_decode( $GLOBALS['pmpro_smtp_test_http_requests'][0]['args']['body'], true );
+$t::assert_false( isset( $brevo_empty_alt['textContent'] ), 'Brevo omits textContent when normalized alt_body is empty' );
+
+$GLOBALS['pmpro_smtp_test_http_requests'] = array();
+$mailersend->send( array(
+	'to'       => 'member@example.com',
+	'subject'  => 'Empty AltBody',
+	'message'  => '<p>Full HTML</p>',
+	'alt_body' => '   ',
+	'headers'  => array( 'Content-Type: text/html; charset=UTF-8' ),
+) );
+$ms_empty_alt = json_decode( $GLOBALS['pmpro_smtp_test_http_requests'][0]['args']['body'], true );
+$t::assert_false( isset( $ms_empty_alt['text'] ), 'MailerSend omits text when normalized alt_body is empty' );
+
+// Dead AltBody / text keys are ignored; only alt_body is read.
+$GLOBALS['pmpro_smtp_test_http_requests'] = array();
+$brevo->send( array(
+	'to'      => 'member@example.com',
+	'subject' => 'Dead Keys Ignored',
+	'message' => '<p>HTML</p>',
+	'AltBody' => 'Should be ignored',
+	'text'    => 'Also ignored',
+	'headers' => array( 'Content-Type: text/html; charset=UTF-8' ),
+) );
+$brevo_dead_keys = json_decode( $GLOBALS['pmpro_smtp_test_http_requests'][0]['args']['body'], true );
+$t::assert_false( isset( $brevo_dead_keys['textContent'] ), 'Dead AltBody/text keys are not read by get_alt_body()' );
+
+// 3e. pmpro_smtp_pre_wp_mail() preserves and normalizes HTML AltBody from pmpro_send_html() without mutating $atts.
 if ( ! function_exists( 'pmpro_send_html' ) ) {
 	function pmpro_send_html( $phpmailer ) {
 		$phpmailer->AltBody = $phpmailer->Body;
-		$phpmailer->Body    = '<p>' . $phpmailer->Body . '</p>';
+		$phpmailer->Body    = '<div class="wrapper">' . $phpmailer->Body . '</div>';
 	}
 }
 if ( ! function_exists( 'pmpro_wp_mail_content_type' ) ) {
@@ -285,14 +361,14 @@ add_action( 'wp_mail_succeeded', function ( $a ) use ( &$succeeded_atts ) {
 $pre_result = pmpro_smtp_pre_wp_mail( null, array(
 	'to'      => 'member@example.com',
 	'subject' => 'Reset Password',
-	'message' => 'Click here to reset',
+	'message' => '<p>Click here to reset &amp; sign in.</p>',
 	'headers' => array(),
 ) );
 $t::assert_same( true, $pre_result, 'pmpro_smtp_pre_wp_mail succeeds via Brevo' );
 $pre_payload = json_decode( $GLOBALS['pmpro_smtp_test_http_requests'][0]['args']['body'], true );
-$t::assert_same( '<p>Click here to reset</p>', $pre_payload['htmlContent'], 'pre_wp_mail passes formatted HTML to Brevo' );
-$t::assert_same( 'Click here to reset', $pre_payload['textContent'], 'pre_wp_mail passes AltBody to Brevo textContent' );
-$t::assert_same( 'Click here to reset', $succeeded_atts['message'], 'wp_mail_succeeded keeps original unformatted message' );
+$t::assert_same( '<div class="wrapper"><p>Click here to reset &amp; sign in.</p></div>', $pre_payload['htmlContent'], 'pre_wp_mail passes formatted HTML to Brevo' );
+$t::assert_same( 'Click here to reset & sign in.', $pre_payload['textContent'], 'pre_wp_mail strips raw HTML from pmpro_send_html AltBody before Brevo textContent' );
+$t::assert_same( '<p>Click here to reset &amp; sign in.</p>', $succeeded_atts['message'], 'wp_mail_succeeded keeps original unformatted message' );
 remove_all_filters( 'wp_mail_content_type' );
 remove_all_filters( 'wp_mail_succeeded' );
 
@@ -384,7 +460,7 @@ $t::assert_contains( '[REDACTED]', $logged_error_msg, 'wp_mail_failed replaces s
 
 $saved_filters = $GLOBALS['wp_filter'];
 
-// Reset phpmailer_init & pre_wp_mail to clean baseline (only PMPro SMTP + PMPro core).
+// Reset phpmailer_init & pre_wp_mail to clean baseline (only PMPro SMTP + PMPro core + PMPro Hosting MU-plugin).
 $GLOBALS['wp_filter']['phpmailer_init'] = new WP_Hook();
 $GLOBALS['wp_filter']['pre_wp_mail']    = new WP_Hook();
 
@@ -395,18 +471,33 @@ add_action( 'phpmailer_init', 'pmpro_capture_phpmailer_from', 9999 );
 add_action( 'phpmailer_init', 'pmpro_email_custom_formatter' );
 add_filter( 'pre_wp_mail', 'pmpro_smtp_pre_wp_mail', 10, 2 );
 
-$t::assert_same( 0, count( pmpro_smtp_detect_conflicts() ), 'Ignores PMPro SMTP and PMPro core callbacks (pmpro_send_html, pmpro_capture_phpmailer_from, pmpro_email_*)' );
+// PMPro Hosting MU-plugin hooks (class prefix AND /pmpro-hosting/ path without prefix).
+add_filter( 'pre_wp_mail', array( 'PMPro_Hosting_Noreply_Mail', 'filter_pre_wp_mail' ) );
+add_action( 'phpmailer_init', array( 'PMPro_Hosting_Noreply_Mail', 'configure_noreply' ) );
+
+$hosting_file = WPMU_PLUGIN_DIR . '/pmpro-hosting/hosting/includes/class-transactional-emails.php';
+if ( ! is_dir( dirname( $hosting_file ) ) ) {
+	mkdir( dirname( $hosting_file ), 0777, true );
+}
+file_put_contents(
+	$hosting_file,
+	"<?php\nclass Transactional_Emails { public static function force_smtp( \$p ) {} }\nclass Staging_Mail_Sink { public static function sink( \$r, \$a ) { return \$r; } }\n"
+);
+require_once $hosting_file;
+add_action( 'phpmailer_init', array( 'Transactional_Emails', 'force_smtp' ) );
+add_filter( 'pre_wp_mail', array( 'Staging_Mail_Sink', 'sink' ), 10, 2 );
+
+$t::assert_same( 0, count( pmpro_smtp_detect_conflicts() ), 'Ignores PMPro SMTP, PMPro core, and PMPro Hosting MU-plugin callbacks' );
+$t::assert_true(
+	pmpro_smtp_is_ignored_mail_callback( 'Custom_Class::hook', 'C:\\site\\wp-content\\mu-plugins\\pmpro-hosting\\hosting\\includes\\class-noreply-mail.php' ),
+	'Exempts /pmpro-hosting/ paths even with Windows backslashes'
+);
 
 ob_start();
 pmpro_smtp_render_conflict_notice();
 $t::assert_same( '', trim( ob_get_clean() ), 'No warning notice rendered when no conflicts exist' );
 
-// Add conflicting callbacks on phpmailer_init & pre_wp_mail.
-add_action( 'phpmailer_init', array( 'WPMailSMTP\Processor', 'phpmailer_init' ) );
-add_filter( 'pre_wp_mail', array( 'SureMails\Inc\Emails\Handler\ProcessEmailData', 'send' ) );
-add_action( 'phpmailer_init', 'swpsmtp_init_smtp' );
-
-// Also test unknown custom plugin path detection.
+// First test ONLY an unrecognized custom plugin hook to verify softened copy.
 $custom_plugin_file = WP_PLUGIN_DIR . '/acme-custom-mailer/acme-mailer.php';
 if ( ! is_dir( dirname( $custom_plugin_file ) ) ) {
 	mkdir( dirname( $custom_plugin_file ), 0777, true );
@@ -414,6 +505,18 @@ if ( ! is_dir( dirname( $custom_plugin_file ) ) ) {
 file_put_contents( $custom_plugin_file, "<?php\nfunction acme_custom_phpmailer_hook( \$p ) {}\n" );
 require_once $custom_plugin_file;
 add_action( 'phpmailer_init', 'acme_custom_phpmailer_hook' );
+
+ob_start();
+pmpro_smtp_render_conflict_notice();
+$generic_only_notice = ob_get_clean();
+$t::assert_contains( 'Other Email Hook Detected', $generic_only_notice, 'Unrecognized hook uses softened heading' );
+$t::assert_contains( 'email logger, formatter, or queue plugin', $generic_only_notice, 'Unrecognized hook uses softened description distinguishing loggers/queues' );
+$t::assert_not_contains( 'Another SMTP plugin or wp_mail() override is active', $generic_only_notice, 'Unrecognized hook does not assert a known SMTP plugin conflict' );
+
+// Now add known conflicting SMTP plugin callbacks on phpmailer_init & pre_wp_mail.
+add_action( 'phpmailer_init', array( 'WPMailSMTP\Processor', 'phpmailer_init' ) );
+add_filter( 'pre_wp_mail', array( 'SureMails\Inc\Emails\Handler\ProcessEmailData', 'send' ) );
+add_action( 'phpmailer_init', 'swpsmtp_init_smtp' );
 
 // Duplicate hook from WP Mail SMTP should be deduplicated into a single entry.
 add_filter( 'pre_wp_mail', array( 'WPMailSMTP\Processor', 'pre_wp_mail' ) );
@@ -431,6 +534,7 @@ ob_start();
 pmpro_smtp_render_conflict_notice();
 $notice_html = ob_get_clean();
 $t::assert_contains( 'notice notice-warning', $notice_html, 'Conflict notice uses WordPress notice-warning class' );
+$t::assert_contains( 'Potential Email Conflict Detected', $notice_html, 'Known SMTP plugin triggers primary conflict heading' );
 $t::assert_contains( 'WP Mail SMTP', $notice_html, 'Conflict notice lists WP Mail SMTP' );
 $t::assert_contains( 'SureMail', $notice_html, 'Conflict notice lists SureMail' );
 $t::assert_contains( 'acme-custom-mailer/acme-mailer.php', $notice_html, 'Conflict notice lists custom plugin basename' );
